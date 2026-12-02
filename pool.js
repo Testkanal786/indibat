@@ -8,6 +8,7 @@ const p_poolUrl = (name) => `${wurzel()}/remote.php/dav/files/${encodeURICompone
 let poolDaten = null;
 let poolLaedt = false;
 let poolLinks = [];
+let poolNotizen = [];
 
 async function poolAnfrage(method, url, extra = {}) {
   let r;
@@ -41,6 +42,7 @@ async function poolLaden() {
     const behalten = new Set(beh.daten.behalten || []);
     poolDaten = liste.map((d) => ({ ...d, behalten: behalten.has(d.name) }));
     poolLinks = (beh.daten.links || []).filter((l) => l && l.url).map((l) => ({ ...l, ablauf: l.zeit + POOL_TAGE * 86400000 })).filter((l) => l.behalten || l.ablauf > Date.now());
+    poolNotizen = (beh.daten.notizen || []).filter((n) => n && n.text).map((n) => ({ ...n, ablauf: n.zeit + POOL_TAGE * 86400000 })).filter((n) => n.behalten || n.ablauf > Date.now());
   } catch (e) { if (!poolDaten) poolDaten = []; toast('Pool: ' + e.message); }
   poolLaedt = false;
   zeichne();
@@ -134,7 +136,7 @@ function poolBlatt(d) {
 }
 /* ---------- Links im Pool (Indibat/pool.json → links) ---------- */
 const p_host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
-const P_LEER = () => ({ behalten: [], links: [] });
+const P_LEER = () => ({ behalten: [], links: [], notizen: [] });
 async function poolLinkAblegen(url, titel) {
   url = String(url || '').trim();
   if (/^www\./i.test(url)) url = 'https://' + url;
@@ -154,13 +156,71 @@ async function poolLinkAendern(fn) {
   catch (e) { toast('Nicht gespeichert: ' + e.message); }
   poolLaden();
 }
+/* ---------- Textnotizen im Pool (Indibat/pool.json → notizen) ---------- */
+// Ein einzelner Link wird als Link abgelegt, alles andere als Notiz (Zeilenumbrueche bleiben erhalten).
+const p_istLink = (t) => /^(https?:\/\/|www\.)\S+$/i.test(String(t).trim());
+const p_linksIn = (t) => [...new Set(String(t).match(/https?:\/\/[^\s<>"')\]]+/gi) || [])];
+const p_ersteZeile = (t) => (String(t).split('\n').find((z) => z.trim()) || '').trim();
+async function poolNotizAblegen(text) {
+  text = String(text || '').replace(/\r\n/g, '\n').replace(/^\s*\n|\s+$/g, '');
+  if (!text.trim()) return;
+  if (text.length > 20000) { toast('Zu lang für eine Notiz – lieber als Datei teilen'); return; }
+  try {
+    await dateiAendern('pool.json', P_LEER, (x) => {
+      x.notizen = [{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, zeit: Date.now(), von: 'Handy' },
+        ...(x.notizen || []).filter((n) => n.text !== text)];
+    });
+    toast('Notiz im Pool – auch am Laptop');
+  } catch (e) { toast('Nicht gespeichert: ' + e.message); }
+  poolLaden();
+}
+async function poolNotizAendern(fn) {
+  try { await dateiAendern('pool.json', P_LEER, (x) => { x.notizen = fn(x.notizen || []); }); }
+  catch (e) { toast('Nicht gespeichert: ' + e.message); }
+  poolLaden();
+}
+async function p_kopieren(text, meldung) {
+  try { await navigator.clipboard.writeText(text); toast(meldung); }
+  catch {
+    const f = h('textarea', { value: text });
+    document.body.append(f); f.select();
+    const ok = document.execCommand('copy');
+    f.remove();
+    toast(ok ? meldung : 'Kopieren ging nicht');
+  }
+}
+async function p_textTeilen(text) {
+  try { if (navigator.share) await navigator.share({ text }); else p_kopieren(text, 'Notiz kopiert'); }
+  catch (e) { if (e.name !== 'AbortError') toast('Teilen fehlgeschlagen'); }
+}
+function notizBlatt(n) {
+  const links = p_linksIn(n.text).slice(0, 3);
+  blatt('Notiz',
+    h('div', { class: 'notiz-text' }, n.text),
+    h('p', { class: 'klein' }, `${p_alterText(n.zeit)}${n.von ? ' · vom ' + n.von : ''} · ${p_restText(n)}`),
+    h('div', { class: 'pool-aktionen' },
+      h('button', { class: 'knopf primaer', onclick: () => { blattZu(); p_kopieren(n.text, 'Notiz kopiert'); } }, 'Kopieren'),
+      h('button', { class: 'knopf', onclick: () => { blattZu(); p_textTeilen(n.text); } }, 'Teilen …'),
+      ...links.map((u) => h('button', { class: 'knopf', onclick: () => { blattZu(); window.open(u, '_blank', 'noopener'); } }, 'Öffnen: ' + p_host(u))),
+      h('button', { class: 'knopf', onclick: () => { blattZu(); poolNotizAendern((ls) => ls.map((x) => (x.id === n.id ? { ...x, behalten: !n.behalten } : x))); } }, n.behalten ? 'Nicht mehr behalten' : 'Behalten (nicht nach 14 Tagen löschen)'),
+      h('button', { class: 'knopf rot', onclick: () => { blattZu(); poolNotizen = poolNotizen.filter((x) => x !== n); zeichne(); poolNotizAendern((ls) => ls.filter((x) => x.id !== n.id)); } }, 'Löschen')),
+    h('div', { class: 'reihe' }, h('span', { class: 'links' }), h('button', { class: 'knopf', onclick: blattZu }, 'Schließen')));
+}
+function p_notizZeile(n) {
+  const zeilen = n.text.split('\n').length;
+  return h('div', { class: 'pool-zeile' + (n.behalten ? ' behalten' : ''), 'data-k': 'notiz:' + n.id },
+    h('button', { class: 'pool-los', onclick: () => notizBlatt(n) },
+      h('span', { class: 'pool-typ' }, 'TEXT'),
+      h('span', { class: 'pool-text' }, h('span', { class: 'pool-name' }, p_ersteZeile(n.text)), h('span', { class: 'pool-meta' }, `Notiz${zeilen > 1 ? ` · ${zeilen} Zeilen` : ''} · ${p_alterText(n.zeit)} · ${p_restText(n)}`))),
+    h('button', { class: 'mini', 'aria-label': 'Notiz kopieren', onclick: () => p_kopieren(n.text, 'Notiz kopiert') }, '⧉'));
+}
+// Ein Feld fuer beides: Link oder Text einfuegen (lange druecken → Einfuegen) und ablegen.
 function linkNeuBlatt() {
-  const feld = h('input', { class: 'feld', type: 'url', inputmode: 'url', placeholder: 'https://…', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'done' });
-  const ok = () => { const u = feld.value.trim(); if (!u) return; blattZu(); poolLinkAblegen(u); };
-  IndibatKern.an(feld, 'keydown', (e) => { if (e.key === 'Enter') ok(); });
-  blatt('Link in den Pool',
-    h('label', null, 'Adresse', feld),
-    h('p', { class: 'klein' }, 'Schneller geht es aus Chrome & Co.: Teilen → Indibat.'),
+  const feld = h('textarea', { class: 'feld notiz-feld', placeholder: 'Link oder Text einfügen …', autocapitalize: 'sentences', spellcheck: 'true' });
+  const ok = () => { const t = feld.value; if (!t.trim()) return; blattZu(); if (p_istLink(t)) poolLinkAblegen(t.trim()); else poolNotizAblegen(t); };
+  blatt('In den Pool',
+    h('label', null, 'Link oder Text', feld),
+    h('p', { class: 'klein' }, 'Ein einzelner Link wird als Link abgelegt, alles andere als Notiz. Schneller geht es aus anderen Apps: Teilen → Indibat.'),
     h('div', { class: 'reihe' }, h('span', { class: 'links' }), h('button', { class: 'knopf', onclick: blattZu }, 'Abbrechen'), h('button', { class: 'knopf primaer', onclick: ok }, 'Ablegen')));
   setTimeout(() => feld.focus(), 250);
 }
@@ -197,17 +257,18 @@ function sichtPool() {
   if (poolDaten === null) { poolLaden(); return [h('div', { class: 'karte' }, h('p', { class: 'leer' }, 'Wird geladen …'))]; }
   const waehler = h('input', { type: 'file', multiple: true, hidden: true });
   IndibatKern.an(waehler, 'change', (e) => { poolHochladen([...e.target.files]); e.target.value = ''; });
-  const alle = [...poolDaten.map((d) => ({ zeit: d.hochgeladen, z: () => p_dateiZeile(d) })), ...poolLinks.map((l) => ({ zeit: l.zeit, z: () => p_linkZeile(l) }))]
+  const alle = [...poolDaten.map((d) => ({ zeit: d.hochgeladen, z: () => p_dateiZeile(d) })), ...poolLinks.map((l) => ({ zeit: l.zeit, z: () => p_linkZeile(l) })),
+    ...poolNotizen.map((n) => ({ zeit: n.zeit, z: () => p_notizZeile(n) }))]
     .sort((a, b) => b.zeit - a.zeit);
   return [
     h('div', { class: 'reihe pool-kopf' }, waehler,
       h('button', { class: 'knopf primaer voll', onclick: (e) => e.currentTarget.parentNode.querySelector('input[type=file]').click() }, '+ Dateien'),
-      h('button', { class: 'knopf voll', onclick: linkNeuBlatt }, '+ Link'),
+      h('button', { class: 'knopf voll', onclick: linkNeuBlatt }, '+ Text / Link'),
       h('button', { class: 'knopf flach', 'aria-label': 'Aktualisieren', onclick: poolLaden }, '↻')),
     alle.length
       ? h('div', { class: 'karte' }, alle.map((e) => e.z()))
       : h('div', { class: 'karte' }, h('p', { class: 'leer' }, 'Der Pool ist leer. Lege am Laptop Dateien oder Links in die Karte „Pool“ oder teile hier etwas aus einer anderen App mit Indibat.')),
-    h('p', { class: 'klein mitte' }, 'Dateien und Links verschwinden nach 14 Tagen, außer du behältst sie. Der Ordner heißt in der Nextcloud „Pool“.'),
+    h('p', { class: 'klein mitte' }, 'Dateien, Links und Notizen verschwinden nach 14 Tagen, außer du behältst sie. Der Ordner heißt in der Nextcloud „Pool“.'),
     ...fgAbschnitt(),
   ];
 }
@@ -274,10 +335,12 @@ async function geteiltHochladen() {
   if (!keys.length) return;
   const dateien = [];
   const links = [];
+  const notizen = [];
   for (const k of keys) {
     const r = await c.match(k);
     if (!r) continue;
     if (r.headers.get('X-Link')) { try { links.push(await r.json()); } catch { /* kaputt, verwerfen */ } }
+    else if (r.headers.get('X-Notiz')) notizen.push(await r.text());
     else {
       const name = decodeURIComponent(r.headers.get('X-Name') || 'Datei');
       dateien.push(new File([await r.blob()], name, { type: r.headers.get('Content-Type') || 'application/octet-stream' }));
@@ -287,6 +350,7 @@ async function geteiltHochladen() {
   sicht = 'pool';
   zeichne();
   for (const l of links) await poolLinkAblegen(l.url, l.titel);
+  for (const t of notizen) await poolNotizAblegen(t);
   if (dateien.length) await poolHochladen(dateien);
 }
 setTimeout(() => {

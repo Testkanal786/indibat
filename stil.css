@@ -351,3 +351,8 @@ nav { grid-template-columns: repeat(5, 1fr); }
 .fg-typ { font-size: 15px; }
 .fg-mehr { display: block; width: 100%; padding: 10px 4px 4px; text-align: center; border-top: 1px solid var(--rand); }
 .fg-url { word-break: break-all; user-select: all; }
+
+/* Pool-Notizen: Eingabe und Ansicht (Zeilenumbrueche bleiben, Text ist markierbar) */
+textarea.feld.notiz-feld { height: 160px; line-height: 1.45; }
+.notiz-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; font-size: 15px; line-height: 1.5; max-height: 40vh; overflow-y: auto; background: var(--feld); border: 1px solid var(--rand); border-radius: 10px; padding: 12px; }
+

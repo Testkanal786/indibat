@@ -1,6 +1,6 @@
 // Indibat fuers Handy: haelt nur die Programmdateien vor, damit die App auch ohne Netz startet.
 // Deine Daten (Aufgaben, Gebete, Links) laufen nie hier durch; sie gehen direkt an deine Nextcloud.
-const VERSION = 'indibat-20';
+const VERSION = 'indibat-21';
 const DATEIEN = ['./', 'index.html', 'app.js', 'kern.js', 'taeglich.js', 'pool.js', 'stil.css', 'manifest.webmanifest', 'icons/indibat-64.png', 'icons/indibat-256.png'];
 
 self.addEventListener('install', (e) => {
@@ -18,14 +18,18 @@ async function geteiltAnnehmen(request) {
     if (!datei || typeof datei === 'string' || !datei.name) continue;
     await c.put(new Request('./geteilt/' + Date.now() + '-' + i++), new Response(datei, { headers: { 'X-Name': encodeURIComponent(datei.name), 'Content-Type': datei.type || 'application/octet-stream' } }));
   }
-  const text = ['title', 'text', 'url'].map((k) => f.get(k)).filter(Boolean).join('\n');
-  const link = text.match(/https?:\/\/[^\s<>"]+/);
-  if (link && !i) {
-    const titel = (f.get('title') || text.replace(link[0], '')).replace(/\s+/g, ' ').trim();
-    await c.put(new Request('./geteilt/' + Date.now() + '-l'), new Response(JSON.stringify({ url: link[0], titel }), { headers: { 'X-Link': '1', 'Content-Type': 'application/json' } }));
-  } else if (text && !i) {
-    const name = 'Notiz ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '-') + '.txt';
-    await c.put(new Request('./geteilt/' + Date.now() + '-t'), new Response(text, { headers: { 'X-Name': encodeURIComponent(name), 'Content-Type': 'text/plain; charset=utf-8' } }));
+  // Browser teilen Seitentitel + Adresse: das wird ein Link. Steht mehr Text dabei (z. B. eine Nachricht mit Link),
+  // wird alles eine Textnotiz, damit nichts verloren geht.
+  const titelF = String(f.get('title') || '').trim();
+  const textF = String(f.get('text') || '').trim();
+  const urlF = String(f.get('url') || '').trim();
+  const alles = [textF, urlF].filter(Boolean).join('\n');
+  const link = (urlF || alles).match(/https?:\/\/[^\s<>"]+/);
+  const rest = link ? alles.replace(link[0], '').replace(titelF, '').trim() : alles;
+  if (link && !rest && !i) {
+    await c.put(new Request('./geteilt/' + Date.now() + '-l'), new Response(JSON.stringify({ url: link[0], titel: titelF }), { headers: { 'X-Link': '1', 'Content-Type': 'application/json' } }));
+  } else if ((alles || titelF) && !i) {
+    await c.put(new Request('./geteilt/' + Date.now() + '-t'), new Response(alles || titelF, { headers: { 'X-Notiz': '1', 'Content-Type': 'text/plain; charset=utf-8' } }));
   }
   return Response.redirect('./?sicht=pool', 303);
 }
