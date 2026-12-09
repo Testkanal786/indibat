@@ -372,3 +372,6 @@ textarea.feld.notiz-feld { height: 160px; line-height: 1.45; }
 /* Raster bei „Beides“: Legende zu den geteilten Kaestchen */
 .kal-legende { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; margin: 2px 0 6px; }
 .kal-legende .dr-name { color: var(--text2); margin-top: 0; }
+/* Sync-Protokoll im Konto-Blatt */
+.sync-log { max-height: 220px; overflow: auto; margin: 6px 0 10px; padding: 10px; border-radius: 10px; background: rgba(128, 128, 128, .1); font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-all; color: var(--text2); }
+.sync-titel { margin: 22px 0 4px; font-size: 17px; }

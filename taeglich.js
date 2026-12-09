@@ -10,65 +10,93 @@ const heuteT = () => K.ymd(new Date());
 /* ---------- Dateien in der Nextcloud ---------- */
 const dateiUrl = (name) => `${wurzel()}/remote.php/dav/files/${encodeURIComponent(konto.user)}/Indibat/${encodeURIComponent(name)}`;
 // Kennung (ETag) aus dem Kopf der Antwort. Unterwegs kann sie verändert werden: komprimierende Server machen
-// aus "abc" ein W/"abc" oder "abc-gzip". Beides wird zurückgebaut; passt sie trotzdem nicht, hilft etagHolen().
+// aus "abc" ein W/"abc" oder "abc-gzip". Beides wird zurückgebaut.
 const etagSauber = (e) => (e ? e.replace(/^W\//, '').replace(/-(?:gzip|br|deflate|zstd)"$/, '"') : null);
+
+// Sync-Protokoll: die letzten Antworten der Nextcloud beim Lesen/Speichern, auf dem Gerät gemerkt.
+// Steht im Konto-Blatt („Sync-Protokoll“), damit sich Fehler mit echten Daten klären lassen.
+const SYNC_LOG = 'indibat-sync-log';
+function syncLog(eintrag) {
+  const l = Array.isArray(lager.lies(SYNC_LOG)) ? lager.lies(SYNC_LOG) : [];
+  l.push({ z: new Date().toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }), ...eintrag });
+  lager.schreib(SYNC_LOG, l.slice(-40));
+}
+
+// Lesen. Der Zusatz ?_=… macht jede Adresse einmalig, damit kein Zwischenspeicher unterwegs einen alten Stand liefert.
 async function dateiLesen(name, leer) {
   let r;
-  try { r = await fetch(dateiUrl(name), { headers: { Authorization: auth() }, cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) }); }
+  try { r = await fetch(dateiUrl(name) + '?_=' + Date.now(), { headers: { Authorization: auth() }, cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) }); }
   catch { throw new Error('Keine Verbindung zur Nextcloud'); }
   if (r.status === 404) return { daten: leer(), etag: null, da: false };
   if (!r.ok) throw new Error(`${name}: Fehler ${r.status}`);
-  return { daten: JSON.parse(await r.text()), etag: etagSauber(r.headers.get('etag')), da: true };
+  const text = await r.text();
+  return { daten: JSON.parse(text), etag: etagSauber(r.headers.get('etag')), roh: r.headers.get('etag'), laenge: new TextEncoder().encode(text).length, geaendert: r.headers.get('last-modified'), da: true };
 }
-// Kennung direkt beim WebDAV erfragen (steht im Inhalt der Antwort, nicht im Kopf - wird also unterwegs nicht verändert).
+// Kennung, Größe und Änderungszeit direkt beim WebDAV erfragen (steht im Inhalt der Antwort, nicht im Kopf).
 // null = Datei gibt es noch nicht.
-async function etagHolen(name) {
+async function dateiInfo(name) {
   let r;
   try {
     r = await fetch(dateiUrl(name), { method: 'PROPFIND', headers: { Authorization: auth(), Depth: '0', 'Content-Type': 'application/xml; charset=utf-8' },
-      body: '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) });
+      body: '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) });
   } catch { throw new Error('Keine Verbindung zur Nextcloud'); }
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`${name}: Fehler ${r.status}`);
-  const m = (await r.text()).match(/<(?:[\w-]+:)?getetag>([^<]*)</);
-  return m ? m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim() : null;
+  const t = await r.text();
+  const feld = (n) => { const m = t.match(new RegExp(`<(?:[\\w-]+:)?${n}>([^<]*)<`)); return m ? m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim() : null; };
+  return { etag: feld('getetag'), laenge: Number(feld('getcontentlength')), geaendert: feld('getlastmodified') };
 }
 // Lesen, ändern, zurückschreiben - mit Schutz gegen gleichzeitige Änderungen: Die Nextcloud nimmt die Datei nur an,
 // wenn ihre Kennung noch die gelesene ist (If-Match), sonst meldet sie 412 und es geht mit dem frischen Stand von vorn los.
-// Hat die Kennung aus dem Antwortkopf einmal nicht gepasst, wird sie ab dann vorab per PROPFIND erfragt
-// (vor dem Lesen: ändert sich die Datei dazwischen, passt die Kennung nicht und es wird sicher neu versucht).
-let etagPerPropfind = false;
+// Wichtig: Es wird NIE ohne diese Prüfung geschrieben. Passt der gelesene Inhalt nicht zum Stand auf dem Server
+// (andere Größe/Zeit als beim PROPFIND), wird nichts gespeichert - sonst würden neuere Einträge überschrieben.
 const warte = (ms) => new Promise((ok) => setTimeout(ok, ms));
 async function dateiAendern(name, leer, aendern) {
-  const schreiben = async (d, headers) => {
-    try { return await fetch(dateiUrl(name), { method: 'PUT', headers: { Authorization: auth(), 'Content-Type': 'application/json; charset=utf-8', ...headers }, body: JSON.stringify(d), credentials: 'omit', signal: AbortSignal.timeout(20000) }); }
-    catch { throw new Error('Keine Verbindung zur Nextcloud'); }
-  };
+  let grund = '';
   for (let i = 0; i < 4; i++) {
-    if (i) await warte(250 * i);
-    const vorab = etagPerPropfind ? await etagHolen(name) : undefined;
-    const { daten: d, etag: kopf, da } = await dateiLesen(name, leer);
-    const etag = etagPerPropfind ? vorab : kopf;
-    if (da && !etag) { etagPerPropfind = true; continue; } // Kopf ohne Kennung: beim nächsten Versuch per PROPFIND
+    if (i) await warte(300 * i);
+    const info = await dateiInfo(name); // vor dem Lesen: ändert sich die Datei dazwischen, passt die Kennung nicht -> sicher neu
+    const gelesen = await dateiLesen(name, leer);
+    const { daten: d, da } = gelesen;
+    const frisch = !info || !da || (gelesen.laenge === info.laenge && (!gelesen.geaendert || !info.geaendert || gelesen.geaendert === info.geaendert));
+    const etag = info ? info.etag : null;
+    const eintrag = { datei: name, versuch: i + 1, kopf: gelesen.roh || null, dav: etag, laenge: `${gelesen.laenge ?? '-'}/${info ? info.laenge : '-'}`, frisch };
+    if (!frisch) { syncLog({ ...eintrag, put: 'nicht versucht' }); grund = 'Nextcloud lieferte einen veralteten Stand'; continue; }
     aendern(d);
-    const r = await schreiben(d, etag ? { 'If-Match': etag } : { 'If-None-Match': '*' });
-    if (r.status === 412) {
-      console.warn('Indibat: 412 bei', name, { etag, kopf, perPropfind: etagPerPropfind });
-      etagPerPropfind = true;
-      continue;
-    }
+    let r;
+    try {
+      r = await fetch(dateiUrl(name), { method: 'PUT', headers: { Authorization: auth(), 'Content-Type': 'application/json; charset=utf-8', ...(etag ? { 'If-Match': etag } : { 'If-None-Match': '*' }) },
+        body: JSON.stringify(d), credentials: 'omit', signal: AbortSignal.timeout(20000) });
+    } catch { throw new Error('Keine Verbindung zur Nextcloud'); }
+    syncLog({ ...eintrag, put: r.status });
+    if (r.status === 412) { grund = 'Gleichzeitige Änderung (412)'; continue; }
     if (!r.ok) throw new Error(`${name}: Fehler ${r.status}`);
     return d;
   }
-  // Notlösung: Der Server lehnt die Kennung immer wieder ab, obwohl nur ein Gerät schreibt. Dann frisch lesen und
-  // ohne Bedingung schreiben. Verloren ginge nur, was ein anderes Gerät in den Millisekunden dazwischen speichert.
-  console.warn('Indibat: Kennung passt nicht, schreibe ohne Bedingung', name);
-  const { daten: d } = await dateiLesen(name, leer);
-  aendern(d);
-  const r = await schreiben(d, {});
-  if (!r.ok) throw new Error(`${name}: Fehler ${r.status}`);
-  return d;
+  throw new Error(`${grund}. Nichts überschrieben - bitte später noch einmal. Details: Konto → Sync-Protokoll`);
 }
+
+// Sync prüfen (Konto-Blatt): spielt Lesen/Speichern mit einer eigenen Testdatei durch und schreibt das Ergebnis ins Protokoll.
+async function syncPruefen() {
+  const name = 'sync-test.json';
+  const leer = () => ({ zaehler: 0 });
+  const zeilen = [];
+  const schritt = (t) => zeilen.push(t);
+  try {
+    const info = await dateiInfo('taeglich.json');
+    const g = await dateiLesen('taeglich.json', K.leer);
+    schritt(`taeglich.json: Kopf ${g.roh} · DAV ${info && info.etag} · Größe ${g.laenge}/${info && info.laenge} · Zeit ${g.geaendert === (info && info.geaendert) ? 'gleich' : g.geaendert + ' / ' + (info && info.geaendert)}`);
+    const tage = Object.keys(g.daten.log || {}).sort();
+    schritt(`taeglich.json: ${tage.length} Tage, letzter ${tage[tage.length - 1] || '-'}`);
+    for (let n = 1; n <= 2; n++) { await dateiAendern(name, leer, (x) => { x.zaehler = (x.zaehler || 0) + 1; x.zeit = new Date().toISOString(); }); schritt(`Testdatei schreiben ${n}: ok`); }
+    const t = await dateiLesen(name, leer);
+    schritt(`Testdatei gelesen: zaehler ${t.daten.zaehler}`);
+  } catch (e) { schritt('FEHLER: ' + e.message); }
+  syncLog({ pruefung: zeilen.join(' | ') });
+  return zeilen;
+}
+const syncProtokoll = () => (Array.isArray(lager.lies(SYNC_LOG)) ? lager.lies(SYNC_LOG) : []);
+
 // Wird von laden() aufgerufen.
 async function taeglichLaden() {
   const j = new Date().getFullYear();

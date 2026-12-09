@@ -606,6 +606,7 @@ function sichtEinrichtung() {
 }
 function kontoBlatt() {
   if (!konto) return;
+  const syncAusgabe = h('pre', { class: 'sync-log' }, syncText());
   blatt('Konto',
     h('p', { class: 'klein' }, `${konto.login} · ${konto.url.replace(/^https:\/\//, '')}`),
     h('p', { class: 'klein' }, daten.stand ? `Letzter Abgleich: ${new Date(daten.stand).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}` : 'Noch nicht abgeglichen'),
@@ -616,8 +617,20 @@ function kontoBlatt() {
         konto = null; daten = { listen: [], aufgaben: {}, config: null, symbole: {}, stand: 0 };
         blattZu(); zeichne();
       } }, 'Abmelden'),
-      h('button', { class: 'knopf', onclick: blattZu }, 'Schließen')));
+      h('button', { class: 'knopf', onclick: blattZu }, 'Schließen')),
+    h('h3', { class: 'sync-titel' }, 'Sync-Protokoll'),
+    h('p', { class: 'klein' }, 'Die letzten Antworten der Nextcloud beim Speichern von Gewohnheiten und Gebeten. „Sync prüfen“ testet mit einer eigenen Testdatei, deine Daten bleiben unberührt.'),
+    syncAusgabe,
+    h('div', { class: 'reihe' },
+      h('button', { class: 'knopf', onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = 'Prüfe …';
+        await syncPruefen(); syncAusgabe.textContent = syncText(); e.target.disabled = false; e.target.textContent = 'Sync prüfen';
+      } }, 'Sync prüfen'),
+      h('button', { class: 'knopf', onclick: async () => {
+        try { await navigator.clipboard.writeText(syncText()); toast('Protokoll kopiert'); } catch { toast('Kopieren nicht möglich'); }
+      } }, 'Kopieren')));
 }
+const syncText = () => syncProtokoll().slice(-15).map((e) => Object.entries(e).map(([k, v]) => `${k}=${v}`).join(' ')).join('\n') || 'Noch keine Einträge.';
 
 /* ================= Rahmen ================= */
 const TITEL = { heute: 'Heute', taeglich: 'Täglich', aufgaben: 'Aufgaben', pool: 'Pool', links: 'Links' };
