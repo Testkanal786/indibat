@@ -48,6 +48,30 @@
     });
     return { soll: liste.length, ist: liste.reduce((s, e) => s + e.anteil, 0), liste };
   }
+  // Serie ("Streak"): wie viele faellige Tage am Stueck ganz erledigt waren. Tage, an denen die Gewohnheit
+  // nicht faellig ist, unterbrechen nicht. Heute zaehlt mit, sobald erledigt; ist heute noch offen,
+  // bleibt die Serie von gestern stehen (offen: true), bis der Tag vorbei ist.
+  function serie(d, g, heute) {
+    const fertig = (tag) => anteil(g, wert(d, tag, g.id)) >= 1;
+    const offen = faellig(g, heute) && !fertig(heute);
+    let aktuell = 0;
+    for (let t = heute; t >= g.seit; t = plusTage(t, -1)) {
+      if (!faellig(g, t)) continue;
+      if (fertig(t)) aktuell++;
+      else if (t !== heute) break;
+    }
+    let beste = 0;
+    let lauf = 0;
+    // Erst ab dem ersten Eintrag rechnen (aeltere Gewohnheiten haben als Beginn oft 2000-01-01).
+    let start = heute;
+    for (const tag of Object.keys(d.log)) if (d.log[tag][g.id] != null && tag < start) start = tag;
+    if (start < g.seit) start = g.seit;
+    for (let t = start; t <= heute; t = plusTage(t, 1)) {
+      if (!faellig(g, t)) continue;
+      if (fertig(t)) { lauf++; if (lauf > beste) beste = lauf; } else if (t !== heute) lauf = 0;
+    }
+    return { aktuell, beste: Math.max(beste, aktuell), offen };
+  }
 
   // Aenderungen: jede Funktion aendert die frisch gelesenen Daten. So gehen Aenderungen vom anderen Geraet nicht verloren.
   const ops = {
@@ -77,6 +101,8 @@
       g.name = String(neu.name || '').trim() || 'Ohne Namen';
       g.art = neu.art === 'zaehler' ? 'zaehler' : 'haken';
       if (g.art === 'zaehler') g.ziel = Math.max(1, parseInt(neu.ziel, 10) || 1); else delete g.ziel;
+      // Nur setzen, wenn das Geraet die Einstellung kennt; aeltere Fassungen lassen sie so stehen.
+      if ('streak' in neu) { if (neu.streak) g.streak = true; else delete g.streak; }
       return g.id;
     },
     archivieren(d, { id, heute }) { const g = d.gewohnheiten.find((x) => x.id === id); if (g) g.archiviert = g.seit >= heute ? g.seit : heute; },
@@ -240,8 +266,13 @@
     return box;
   }
   // Kalender-Raster: eine Spalte je Woche (Mo bis So), eine Zelle je Tag.
-  // wert(tag) -> 0..1 oder null; antippen(tag) beim Klick.
-  function raster({ wochen, heute, wert: wertVon, antippen, klein }) {
+  // wert(tag) -> 0..1 oder null; antippen(tag) beim Klick; farbe = CSS-Farbe der Kaestchen (Standard: Akzent).
+  // zwei(tag) -> { a, b } (je 0..1 oder null): Kaestchen schraeg geteilt, oben links farbeA, unten rechts farbeB.
+  const LEER_FARBE = 'rgba(128, 128, 128, .2)';
+  const OHNE_FARBE = 'rgba(128, 128, 128, .07)';
+  const fuellFarbe = (f, a) => (a == null ? OHNE_FARBE : a > 0 ? `color-mix(in srgb, ${f} ${Math.round(28 + 72 * a)}%, transparent)` : LEER_FARBE);
+  const prozent = (a) => (a == null ? '–' : `${Math.round(a * 100)} %`);
+  function raster({ wochen, heute, wert: wertVon, antippen, klein, farbe = 'var(--akzent)', zwei, namen = ['', ''], farbeA = 'var(--akzent)', farbeB = 'var(--gold)' }) {
     const box = document.createElement('div');
     box.className = 'kal' + (klein ? ' klein' : '');
     box.setAttribute('data-k', 'kal-' + wochen);
@@ -273,11 +304,21 @@
       z.style.gridColumn = String(w + 1);
       z.style.gridRow = String(t + 1);
       if (tag > heute) { z.className = 'zelle zukunft'; z.disabled = true; gitter.append(z); continue; }
-      const a = wertVon(tag);
-      z.className = 'zelle' + (tag === heute ? ' heute' : '') + (a == null ? ' ohne' : a === 0 ? ' null' : '');
-      if (a != null && a > 0) z.style.background = `color-mix(in srgb, var(--akzent) ${Math.round(28 + 72 * a)}%, transparent)`;
       const d = datum(tag);
-      z.title = `${WT[d.getDay()]}, ${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}` + (a == null ? '' : ` · ${Math.round(a * 100)} %`);
+      const titel = `${WT[d.getDay()]}, ${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`;
+      if (zwei) {
+        const { a: wa, b: wb } = zwei(tag);
+        // Nur teilen, wenn etwas erledigt war; leere Tage bleiben einfarbig grau (ruhigeres Raster).
+        const etwas = wa > 0 || wb > 0;
+        z.className = 'zelle' + (etwas ? ' geteilt' : wa == null && wb == null ? ' ohne' : ' null') + (tag === heute ? ' heute' : '');
+        if (etwas) z.style.background = `linear-gradient(135deg, ${fuellFarbe(farbeA, wa)} 50%, ${fuellFarbe(farbeB, wb)} 50%)`;
+        z.title = `${titel} · ${namen[0]} ${prozent(wa)} · ${namen[1]} ${prozent(wb)}`;
+      } else {
+        const a = wertVon(tag);
+        z.className = 'zelle' + (tag === heute ? ' heute' : '') + (a == null ? ' ohne' : a === 0 ? ' null' : '');
+        if (a != null && a > 0) z.style.background = fuellFarbe(farbe, a);
+        z.title = titel + (a == null ? '' : ` · ${Math.round(a * 100)} %`);
+      }
       an(z, 'click', () => antippen(tag));
       gitter.append(z);
     }
@@ -288,6 +329,6 @@
     return box;
   }
 
-  const K = { vorschlagsliste, an, morph, morphInhalt, neueId, GEBETE, WT, ymd, datum, plusTage, leer, normalisieren, faellig, tagGewohnheiten, ops, archivName, archivLeer, archivOps, gebeteIst, tagesAnteil, ring, raster };
+  const K = { vorschlagsliste, an, morph, morphInhalt, neueId, GEBETE, WT, ymd, datum, plusTage, leer, normalisieren, faellig, tagGewohnheiten, serie, ops, archivName, archivLeer, archivOps, gebeteIst, tagesAnteil, ring, raster };
   if (typeof module !== 'undefined' && module.exports) module.exports = K; else global.IndibatKern = K;
 }(typeof window !== 'undefined' ? window : globalThis));

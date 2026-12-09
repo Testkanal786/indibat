@@ -9,30 +9,65 @@ const heuteT = () => K.ymd(new Date());
 
 /* ---------- Dateien in der Nextcloud ---------- */
 const dateiUrl = (name) => `${wurzel()}/remote.php/dav/files/${encodeURIComponent(konto.user)}/Indibat/${encodeURIComponent(name)}`;
+// Kennung (ETag) aus dem Kopf der Antwort. Unterwegs kann sie verändert werden: komprimierende Server machen
+// aus "abc" ein W/"abc" oder "abc-gzip". Beides wird zurückgebaut; passt sie trotzdem nicht, hilft etagHolen().
+const etagSauber = (e) => (e ? e.replace(/^W\//, '').replace(/-(?:gzip|br|deflate|zstd)"$/, '"') : null);
 async function dateiLesen(name, leer) {
   let r;
   try { r = await fetch(dateiUrl(name), { headers: { Authorization: auth() }, cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) }); }
   catch { throw new Error('Keine Verbindung zur Nextcloud'); }
-  if (r.status === 404) return { daten: leer(), etag: null };
+  if (r.status === 404) return { daten: leer(), etag: null, da: false };
   if (!r.ok) throw new Error(`${name}: Fehler ${r.status}`);
-  // Die Nextcloud liefert eine "schwache" Kennung (W/"..."); für If-Match braucht es die starke Form.
-  return { daten: JSON.parse(await r.text()), etag: (r.headers.get('etag') || '').replace(/^W\//, '') || null };
+  return { daten: JSON.parse(await r.text()), etag: etagSauber(r.headers.get('etag')), da: true };
 }
-// Lesen, ändern, zurückschreiben. Hat der Laptop dazwischen gespeichert, meldet die Nextcloud 412 und es geht mit dem frischen Stand von vorn los.
+// Kennung direkt beim WebDAV erfragen (steht im Inhalt der Antwort, nicht im Kopf - wird also unterwegs nicht verändert).
+// null = Datei gibt es noch nicht.
+async function etagHolen(name) {
+  let r;
+  try {
+    r = await fetch(dateiUrl(name), { method: 'PROPFIND', headers: { Authorization: auth(), Depth: '0', 'Content-Type': 'application/xml; charset=utf-8' },
+      body: '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) });
+  } catch { throw new Error('Keine Verbindung zur Nextcloud'); }
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`${name}: Fehler ${r.status}`);
+  const m = (await r.text()).match(/<(?:[\w-]+:)?getetag>([^<]*)</);
+  return m ? m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim() : null;
+}
+// Lesen, ändern, zurückschreiben - mit Schutz gegen gleichzeitige Änderungen: Die Nextcloud nimmt die Datei nur an,
+// wenn ihre Kennung noch die gelesene ist (If-Match), sonst meldet sie 412 und es geht mit dem frischen Stand von vorn los.
+// Hat die Kennung aus dem Antwortkopf einmal nicht gepasst, wird sie ab dann vorab per PROPFIND erfragt
+// (vor dem Lesen: ändert sich die Datei dazwischen, passt die Kennung nicht und es wird sicher neu versucht).
+let etagPerPropfind = false;
+const warte = (ms) => new Promise((ok) => setTimeout(ok, ms));
 async function dateiAendern(name, leer, aendern) {
-  for (let i = 0; i < 4; i++) {
-    const { daten: d, etag } = await dateiLesen(name, leer);
-    aendern(d);
-    const headers = { Authorization: auth(), 'Content-Type': 'application/json; charset=utf-8' };
-    if (etag) headers['If-Match'] = etag; else headers['If-None-Match'] = '*';
-    let r;
-    try { r = await fetch(dateiUrl(name), { method: 'PUT', headers, body: JSON.stringify(d), credentials: 'omit', signal: AbortSignal.timeout(20000) }); }
+  const schreiben = async (d, headers) => {
+    try { return await fetch(dateiUrl(name), { method: 'PUT', headers: { Authorization: auth(), 'Content-Type': 'application/json; charset=utf-8', ...headers }, body: JSON.stringify(d), credentials: 'omit', signal: AbortSignal.timeout(20000) }); }
     catch { throw new Error('Keine Verbindung zur Nextcloud'); }
-    if (r.status === 412) continue;
+  };
+  for (let i = 0; i < 4; i++) {
+    if (i) await warte(250 * i);
+    const vorab = etagPerPropfind ? await etagHolen(name) : undefined;
+    const { daten: d, etag: kopf, da } = await dateiLesen(name, leer);
+    const etag = etagPerPropfind ? vorab : kopf;
+    if (da && !etag) { etagPerPropfind = true; continue; } // Kopf ohne Kennung: beim nächsten Versuch per PROPFIND
+    aendern(d);
+    const r = await schreiben(d, etag ? { 'If-Match': etag } : { 'If-None-Match': '*' });
+    if (r.status === 412) {
+      console.warn('Indibat: 412 bei', name, { etag, kopf, perPropfind: etagPerPropfind });
+      etagPerPropfind = true;
+      continue;
+    }
     if (!r.ok) throw new Error(`${name}: Fehler ${r.status}`);
     return d;
   }
-  throw new Error('Gleichzeitige Änderung, bitte noch einmal versuchen');
+  // Notlösung: Der Server lehnt die Kennung immer wieder ab, obwohl nur ein Gerät schreibt. Dann frisch lesen und
+  // ohne Bedingung schreiben. Verloren ginge nur, was ein anderes Gerät in den Millisekunden dazwischen speichert.
+  console.warn('Indibat: Kennung passt nicht, schreibe ohne Bedingung', name);
+  const { daten: d } = await dateiLesen(name, leer);
+  aendern(d);
+  const r = await schreiben(d, {});
+  if (!r.ok) throw new Error(`${name}: Fehler ${r.status}`);
+  return d;
 }
 // Wird von laden() aufgerufen.
 async function taeglichLaden() {
@@ -150,7 +185,8 @@ function gewohnheitZeile(e, tag) {
     onclick: () => { if (gehalten) { gehalten = false; return; } if (g.art === 'zaehler') aendern('zaehlen', { tag, id: g.id, schritt: 1 }); else aendern('wert', { tag, id: g.id, wert: !e.wert }); },
   },
   g.art === 'zaehler' ? h('span', { class: 'zaehler' + (fertig ? ' an' : '') }, `${e.wert}/${g.ziel}`) : h('span', { class: 'kreis' + (fertig ? ' an' : '') }, fertig ? '✓' : ''),
-  h('span', { class: 'gname' }, g.name));
+  h('span', { class: 'gname' }, g.name),
+  g.streak && tag === heuteT() && serieAbzeichen(g));
   if (g.art === 'zaehler') {
     K.an(los, 'touchstart', () => { halten = setTimeout(() => { gehalten = true; if (navigator.vibrate) navigator.vibrate(15); weniger(); }, 550); }, { passive: true });
     for (const ev of ['touchend', 'touchmove', 'touchcancel']) K.an(los, ev, () => clearTimeout(halten), { passive: true });
@@ -161,6 +197,24 @@ function gewohnheitZeile(e, tag) {
     h('button', { class: 'mini', 'aria-label': 'Bearbeiten', onclick: () => gewohnheitBlatt(g) }, '⋯'));
 }
 
+// Flamme mit der Zahl der Tage am Stück. Ist heute noch offen, steht die Serie von gestern blass da,
+// bis heute abgehakt ist. Symbol: Lucide „flame“ (ISC-Lizenz).
+function flamme() {
+  const s = document.createElementNS(DR_NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', class: 'flamme', 'aria-hidden': 'true' })) s.setAttribute(k, v);
+  const p = document.createElementNS(DR_NS, 'path');
+  p.setAttribute('d', 'M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z');
+  s.append(p);
+  return s;
+}
+const tageText = (n) => `${n} ${n === 1 ? 'Tag' : 'Tage'}`;
+function serieAbzeichen(g) {
+  const s = K.serie(tdaten(), g, heuteT());
+  return h('span', { class: 'serie' + (s.offen ? ' offen' : '') + (s.aktuell ? '' : ' null'),
+    title: `Streak: ${tageText(s.aktuell)} am Stück` + (s.offen ? ' – heute noch offen' : '') + ` · Beste Serie: ${tageText(s.beste)}` },
+  flamme(), String(s.aktuell));
+}
+
 /* ---------- Reiter ---------- */
 function sichtTaeglich() {
   const d = tdaten();
@@ -168,8 +222,13 @@ function sichtTaeglich() {
   const gw = K.tagGewohnheiten(d, heute);
   const aktiv = d.gewohnheiten.filter((g) => !g.archiviert);
   const archiviert = d.gewohnheiten.filter((g) => g.archiviert);
+  // Gebete grün (wie der äußere Ring), Gewohnheiten gold (wie der innere). Bei „Beides“ ist jedes Kästchen schräg geteilt.
+  const gebeteAnteil = (tag) => K.tagesAnteil('gebete', gebeteWerte(tag), null);
+  const gewAnteil = (tag) => K.tagesAnteil('gewohnheiten', null, K.tagGewohnheiten(d, tag));
   const raster = K.raster({ wochen: rasterJahr ? 53 : 12, heute, klein: rasterJahr, antippen: tagBlatt,
-    wert: (tag) => K.tagesAnteil(rasterModus, gebeteWerte(tag), K.tagGewohnheiten(d, tag)) });
+    ...(rasterModus === 'beides'
+      ? { zwei: (tag) => ({ a: gebeteAnteil(tag), b: gewAnteil(tag) }), namen: ['Gebete', 'Gewohnheiten'], farbeA: 'var(--akzent)', farbeB: 'var(--gold)' }
+      : rasterModus === 'gebete' ? { wert: gebeteAnteil, farbe: 'var(--akzent)' } : { wert: gewAnteil, farbe: 'var(--gold)' }) });
   return [
     h('div', { class: 'karte gold' }, ringe(),
       gw.liste.length ? gw.liste.map((e) => gewohnheitZeile(e, heute))
@@ -179,6 +238,8 @@ function sichtTaeglich() {
       h('div', { class: 'segment drei' }, [['beides', 'Beides'], ['gebete', 'Gebete'], ['gewohnheiten', 'Gewohnheiten']].map(([m, t]) =>
         h('button', { class: rasterModus === m ? 'an' : '', onclick: () => { rasterModus = m; lager.schreib('indibat-modus', m); zeichne(); } }, t))),
       raster,
+      rasterModus === 'beides' && h('div', { class: 'kal-legende' },
+        h('span', { class: 'dr-name dr-n-gebete' }, 'Gebete (oben links)'), h('span', { class: 'dr-name dr-n-gew' }, 'Gewohnheiten (unten rechts)')),
       h('p', { class: 'klein' }, 'Je kräftiger ein Kästchen, desto mehr war erledigt. Antippen zum Nachtragen.'),
       h('div', { class: 'reihe' },
         archiviert.length ? h('button', { class: 'knopf links', onclick: archivBlatt }, `Archiv (${archiviert.length})`) : h('span', { class: 'links' }),
@@ -226,15 +287,25 @@ function gewohnheitBlatt(g) {
     K.an(b, 'click', () => { if (tage.has(t)) tage.delete(t); else tage.add(t); b.classList.toggle('an', tage.has(t)); });
     return b;
   }));
+  let streak = !!(g && g.streak);
+  const streakWahl = h('div', { class: 'segment' }, [[false, 'Aus'], [true, 'An']].map(([w, t]) => {
+    const b = h('button', { class: streak === w ? 'an' : '' }, t);
+    K.an(b, 'click', () => { streak = w; for (const x of streakWahl.children) x.classList.toggle('an', x === b); });
+    return b;
+  }));
+  const serieJetzt = g && K.serie(tdaten(), g, heuteT());
   const sichern = async () => {
     if (!name.value.trim()) { toast('Bitte einen Namen eintragen'); return; }
     if (!tage.size) { toast('Bitte mindestens einen Tag wählen'); return; }
-    if (await aendern('speichern', { gewohnheit: { id: g && g.id, name: name.value, art: art.value, ziel: ziel.value, tage: [...tage] } })) blattZu();
+    if (await aendern('speichern', { gewohnheit: { id: g && g.id, name: name.value, art: art.value, ziel: ziel.value, tage: [...tage], streak } })) blattZu();
   };
   blatt(g ? 'Gewohnheit bearbeiten' : 'Neue Gewohnheit',
     h('label', null, 'Name', name), h('label', null, 'Art', art), zielZeile,
     h('label', null, 'An welchen Tagen', chips),
     g && h('p', { class: 'klein' }, 'Geänderte Tage gelten ab heute; vergangene Tage behalten ihre alte Regel.'),
+    h('div', { class: 'feldgruppe' }, h('span', null, 'Streak anzeigen'), streakWahl,
+      h('span', { class: 'klein' }, serieJetzt ? `Jetzt ${tageText(serieJetzt.aktuell)} am Stück · beste Serie ${tageText(serieJetzt.beste)}. Tage, an denen sie nicht fällig ist, unterbrechen nicht.`
+        : 'Zählt, wie viele fällige Tage am Stück erledigt sind.')),
     h('div', { class: 'reihe' },
       g ? h('button', { class: 'knopf rot links', onclick: async () => { if (await aendern('archivieren', { id: g.id })) blattZu(); } }, 'Archivieren') : h('span', { class: 'links' }),
       h('button', { class: 'knopf', onclick: blattZu }, 'Abbrechen'),

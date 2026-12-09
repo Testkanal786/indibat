@@ -356,3 +356,19 @@ nav { grid-template-columns: repeat(5, 1fr); }
 textarea.feld.notiz-feld { height: 160px; line-height: 1.45; }
 .notiz-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; font-size: 15px; line-height: 1.5; max-height: 40vh; overflow-y: auto; background: var(--feld); border: 1px solid var(--rand); border-radius: 10px; padding: 12px; }
 
+
+/* Streak (Serie) neben dem Namen: gefüllte Flamme = heute geschafft, hohle Flamme = heute noch offen */
+.serie { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 2px 8px 2px 6px; border-radius: 10px; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--gold-text); background: color-mix(in srgb, var(--gold) 16%, transparent); }
+.serie .flamme { width: 14px; height: 14px; fill: var(--gold); stroke: var(--gold); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: fill .25s ease; }
+.serie.offen { color: var(--gold-text2); }
+.serie.offen .flamme { fill: transparent; }
+.serie.null { color: var(--text2); background: rgba(128, 128, 128, .12); }
+.serie.null .flamme { stroke: var(--text2); fill: transparent; }
+.gew-zeile.fertig .serie { text-decoration: none; }
+@media (prefers-reduced-motion: reduce) { .serie .flamme { transition: none; } }
+/* Einstellungsgruppe ohne <label> (ein label wuerde Klicks auf den ersten Knopf umleiten) */
+.feldgruppe { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--text2); margin: 14px 0 10px; }
+.feldgruppe .segment { margin-bottom: 0; }
+/* Raster bei „Beides“: Legende zu den geteilten Kaestchen */
+.kal-legende { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; margin: 2px 0 6px; }
+.kal-legende .dr-name { color: var(--text2); margin-top: 0; }
