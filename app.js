@@ -233,6 +233,7 @@ async function laden(leise) {
   } finally {
     laedt = false;
     $('#btn-neu-laden').classList.remove('dreht');
+    if (typeof briefkastenAbholen === 'function') briefkastenAbholen(); // Aufgaben von Claude (briefkasten.js)
     zeichne();
   }
 }
@@ -618,6 +619,7 @@ function kontoBlatt() {
         blattZu(); zeichne();
       } }, 'Abmelden'),
       h('button', { class: 'knopf', onclick: blattZu }, 'Schließen')),
+    ...(typeof briefkastenAbschnitt === 'function' ? briefkastenAbschnitt() : []), // briefkasten.js
     h('h3', { class: 'sync-titel' }, 'Sync-Protokoll'),
     h('p', { class: 'klein' }, 'Die letzten Antworten der Nextcloud beim Speichern von Gewohnheiten und Gebeten. „Sync prüfen“ testet mit einer eigenen Testdatei, deine Daten bleiben unberührt.'),
     syncAusgabe,

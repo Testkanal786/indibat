@@ -400,3 +400,7 @@ textarea.feld.notiz-feld { height: 160px; line-height: 1.45; }
 .z-seit { font-size: 12px; color: var(--text2); }
 .z-wert { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--akzent); flex: none; padding-left: 12px; }
 .knopf.scharf { border-color: var(--rot, #d33); color: var(--rot, #d33); }
+
+/* Briefkasten für Claude (briefkasten.js): Schlüssel zum Kopieren, umbrechend und markierbar */
+.bk-schluessel { white-space: pre-wrap; word-break: break-all; user-select: all; -webkit-user-select: all; }
+.bk-abschnitt .reihe + .reihe { margin-top: 8px; }
