@@ -124,11 +124,66 @@ function p_alterText(ms) {
 const p_restText = (d) => { if (d.behalten) return 'behalten'; const t = Math.ceil((d.ablauf - Date.now()) / 86400000); return t <= 1 ? 'läuft heute ab' : `noch ${t} Tage`; };
 const p_typText = (n) => (n.includes('.') ? n.split('.').pop().slice(0, 4).toUpperCase() : 'DATEI');
 
+/* ---------- Oeffnen: Bilder, Videos, Audio und Text direkt in Indibat, alles andere ans Handy weitergeben ---------- */
+const P_ENDUNG = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/mp4', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav',
+  txt: 'text/plain', md: 'text/plain', csv: 'text/plain', json: 'text/plain', log: 'text/plain', pdf: 'application/pdf' };
+const p_typVon = (d) => (d.typ && d.typ !== 'application/octet-stream' ? d.typ : P_ENDUNG[(d.name.split('.').pop() || '').toLowerCase()] || '');
+let p_betrachterUrl = null;
+function p_betrachterZu() {
+  const b = $('#betrachter');
+  if (!b || b.hidden) return;
+  b.classList.add('zu');
+  // Erst nach dem Ende der Ausblend-Animation entfernen (kein fester Zeitgeber, siehe DESIGN.md)
+  const fertig = () => { b.hidden = true; b.classList.remove('zu'); b.replaceChildren(); if (p_betrachterUrl) { URL.revokeObjectURL(p_betrachterUrl); p_betrachterUrl = null; } };
+  const anim = b.getAnimations();
+  if (anim.length) Promise.all(anim.map((a) => a.finished)).then(fertig, fertig); else fertig();
+}
+function p_betrachter(d, f, typ) {
+  let b = $('#betrachter');
+  if (!b) { b = h('div', { id: 'betrachter', hidden: true }); document.body.append(b); }
+  p_betrachterUrl = URL.createObjectURL(f);
+  let inhalt;
+  if (typ.startsWith('image/')) inhalt = h('img', { class: 'bt-bild', src: p_betrachterUrl, alt: d.name });
+  else if (typ.startsWith('video/')) inhalt = h('video', { class: 'bt-bild', src: p_betrachterUrl, controls: true, autoplay: true, playsinline: true });
+  else if (typ.startsWith('audio/')) inhalt = h('audio', { class: 'bt-audio', src: p_betrachterUrl, controls: true, autoplay: true });
+  else { inhalt = h('pre', { class: 'bt-text' }); f.text().then((t) => { inhalt.textContent = t; }); }
+  b.replaceChildren(
+    h('div', { class: 'bt-kopf' },
+      h('span', { class: 'bt-name' }, d.name),
+      h('button', { class: 'bt-knopf', 'aria-label': 'Teilen', onclick: () => poolTeilen(d) }, '⇪'),
+      h('button', { class: 'bt-knopf', 'aria-label': 'Schließen', onclick: p_betrachterSchliessen }, '✕')),
+    h('div', { class: 'bt-flaeche', onclick: (e) => { if (e.target === e.currentTarget) p_betrachterSchliessen(); } }, inhalt));
+  b.hidden = false;
+  if (!p_imVerlauf) { history.pushState({ betrachter: 1 }, ''); p_imVerlauf = true; }
+}
+async function poolOeffnen(d) {
+  const typ = p_typVon(d);
+  try {
+    toast('Wird geöffnet …');
+    const f = await poolHolen(d);
+    if (/^(image|video|audio|text)\//.test(typ)) { p_betrachter(d, f, typ); return; }
+    // PDF und andere: als Datei an das Handy geben, Android fragt dann, mit welcher App
+    const datei = new File([f], d.name, { type: typ || f.type || 'application/octet-stream' });
+    const url = URL.createObjectURL(datei);
+    const w = window.open(url, '_blank', 'noopener');
+    if (!w) { poolSpeichernAus(datei); toast('In Downloads gespeichert – dort antippen zum Öffnen'); }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { toast('Öffnen fehlgeschlagen: ' + e.message); }
+}
+// Zurück-Taste des Handys schliesst die Vollbild-Ansicht zuerst: beim Oeffnen ein Verlaufs-Eintrag,
+// "Zurück" loest popstate aus. Schliessen per ✕ nimmt den Eintrag wieder heraus.
+window.addEventListener('popstate', () => { if (p_imVerlauf) { p_imVerlauf = false; p_betrachterZu(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') p_betrachterSchliessen(); });
+let p_imVerlauf = false;
+function p_betrachterSchliessen() { if (p_imVerlauf) history.back(); else p_betrachterZu(); }
+
 function poolBlatt(d) {
   blatt(d.name,
     h('p', { class: 'klein' }, `${p_alterText(d.hochgeladen)} · ${p_groesseText(d.groesse)} · ${p_restText(d)}`),
     h('div', { class: 'pool-aktionen' },
-      h('button', { class: 'knopf primaer', onclick: () => { blattZu(); poolTeilen(d); } }, 'Teilen …'),
+      h('button', { class: 'knopf primaer', onclick: () => { blattZu(); poolOeffnen(d); } }, 'Öffnen'),
+      h('button', { class: 'knopf', onclick: () => { blattZu(); poolTeilen(d); } }, 'Teilen …'),
       h('button', { class: 'knopf', onclick: () => { blattZu(); poolSpeichern(d); } }, 'In Downloads speichern'),
       h('button', { class: 'knopf', onclick: () => { blattZu(); poolBehalten(d); } }, d.behalten ? 'Nicht mehr behalten' : 'Behalten (nicht nach 14 Tagen löschen)'),
       h('button', { class: 'knopf rot', onclick: () => { blattZu(); poolLoeschen(d); } }, 'Löschen')),
