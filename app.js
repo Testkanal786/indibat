@@ -728,6 +728,24 @@ setInterval(() => {
 let letzteMinute = -1;
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - daten.stand > 60000) laden(true); });
 
+// Kurzbefehle am App-Symbol (manifest "shortcuts"): ?sicht=aufgaben|taeglich|pool und ?aktion=neue-aufgabe.
+// Die Adresse wird danach bereinigt, damit ein Neuladen nicht wieder dieselbe Aktion ausloest.
+// Der Reiter wird erst gesetzt, wenn alle Skripte geladen sind (DOMContentLoaded): "Täglich" und "Pool" stehen in
+// taeglich.js und pool.js, die erst nach app.js laden.
+const startParam = new URLSearchParams(location.search);
+let startAktion = startParam.get('aktion');
+const startSicht = startAktion === 'neue-aufgabe' ? 'aufgaben' : REIHE.includes(startParam.get('sicht')) ? startParam.get('sicht') : null;
+if (startParam.has('sicht') || startParam.has('aktion')) history.replaceState(null, '', location.pathname);
+document.addEventListener('DOMContentLoaded', () => { if (startSicht) { sicht = startSicht; zeichne(); } startAktionAusfuehren(); });
+// "Neue Aufgabe": Blatt oeffnen, sobald die Listen da sind (sofort aus dem gespeicherten Stand, sonst nach dem Laden)
+function startAktionAusfuehren() {
+  if (startAktion !== 'neue-aufgabe' || !konto || sicht !== 'aufgaben') return;
+  const ls = daten.listen || [];
+  if (!ls.length) return;
+  startAktion = null;
+  todoBlatt(ls.some((l) => l.href === filter) ? filter : ls[0].href, null, '');
+}
+
 zeichne();
-laden(true);
+laden(true).then(startAktionAusfuehren);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

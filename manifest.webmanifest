@@ -49,5 +49,59 @@
         }
       ]
     }
-  }
+  },
+  "shortcuts": [
+    {
+      "name": "Neue Aufgabe",
+      "short_name": "Neue Aufgabe",
+      "description": "Aufgabe anlegen",
+      "url": "./?aktion=neue-aufgabe",
+      "icons": [
+        {
+          "src": "icons/kurz-neue-aufgabe.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Aufgaben",
+      "short_name": "Aufgaben",
+      "description": "Aufgabenliste öffnen",
+      "url": "./?sicht=aufgaben",
+      "icons": [
+        {
+          "src": "icons/kurz-aufgaben.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Täglich",
+      "short_name": "Täglich",
+      "description": "Gewohnheiten und Zähler",
+      "url": "./?sicht=taeglich",
+      "icons": [
+        {
+          "src": "icons/kurz-taeglich.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Pool",
+      "short_name": "Pool",
+      "description": "Dateien, Links und Notizen",
+      "url": "./?sicht=pool",
+      "icons": [
+        {
+          "src": "icons/kurz-pool.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
 }

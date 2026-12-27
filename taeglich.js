@@ -262,6 +262,7 @@ function sichtTaeglich() {
       gw.liste.length ? gw.liste.map((e) => gewohnheitZeile(e, heute))
         : h('p', { class: 'leer mitte' }, aktiv.length ? 'Heute ist keine Gewohnheit fällig.' : 'Noch keine Gewohnheit angelegt.'),
       h('div', { class: 'reihe' }, h('button', { class: 'knopf primaer voll', onclick: () => gewohnheitBlatt(null) }, '+ Gewohnheit'))),
+    typeof zaehlerKarte === 'function' && zaehlerKarte(), // Zähler ohne Tageswechsel (zaehler.js)
     h('div', { class: 'karte' },
       h('div', { class: 'segment drei' }, [['beides', 'Beides'], ['gebete', 'Gebete'], ['gewohnheiten', 'Gewohnheiten']].map(([m, t]) =>
         h('button', { class: rasterModus === m ? 'an' : '', onclick: () => { rasterModus = m; lager.schreib('indibat-modus', m); zeichne(); } }, t))),

@@ -393,3 +393,10 @@ textarea.feld.notiz-feld { height: 160px; line-height: 1.45; }
 @keyframes bt-blende-rein { from { opacity: 0; } to { opacity: 1; } }
 @keyframes bt-blende-raus { from { opacity: 1; } to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { #betrachter { animation-name: bt-blende-rein; } #betrachter.zu { animation-name: bt-blende-raus; } }
+
+/* Zähler ohne Tageswechsel (zaehler.js): Name links, große Zahl rechts, ganze Zeile antippbar */
+.zaehler-zeile .gew-los { justify-content: space-between; }
+.z-text { display: flex; flex-direction: column; min-width: 0; text-align: left; }
+.z-seit { font-size: 12px; color: var(--text2); }
+.z-wert { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--akzent); flex: none; padding-left: 12px; }
+.knopf.scharf { border-color: var(--rot, #d33); color: var(--rot, #d33); }
